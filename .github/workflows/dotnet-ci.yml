@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: true
+      target:
+        description: Optional solution/project path relative to working-directory for restore/format/build/test.
+        required: false
+        type: string
+        default: ''
 
 jobs:
   dotnet-ci:
@@ -58,41 +63,59 @@ jobs:
           echo "BUILD_VERSION=${version}" >> "$GITHUB_ENV"
           echo "Build version: ${version}"
 
-      - name: Show SDK version
+      - name: Check SDK (10+)
         shell: bash
         run: |
           set -euo pipefail
-          dotnet --version
+          sdk_version="$(dotnet --version)"
+          sdk_major="${sdk_version%%.*}"
+          if ! [[ "$sdk_major" =~ ^[0-9]+$ ]] || [ "$sdk_major" -lt 10 ]; then
+            echo "::error::.NET SDK ${sdk_version} is too old; .NET 10 or newer is required."
+            exit 1
+          fi
+          echo "SDK version: ${sdk_version}"
 
       - name: Restore
         shell: bash
         env:
           WORKDIR: ${{ inputs.working-directory }}
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          ( cd "$WORKDIR" && dotnet restore )
+          args=()
+          if [ -n "${TARGET:-}" ]; then args=("$TARGET"); fi
+          ( cd "$WORKDIR" && dotnet restore "${args[@]}" )
 
       - name: Format check
         if: ${{ inputs.run-format }}
         shell: bash
         env:
           WORKDIR: ${{ inputs.working-directory }}
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          ( cd "$WORKDIR" && dotnet format --verify-no-changes --no-restore )
+          args=(--verify-no-changes --no-restore)
+          if [ -n "${TARGET:-}" ]; then args=("$TARGET" "${args[@]}"); fi
+          ( cd "$WORKDIR" && dotnet format "${args[@]}" )
 
       - name: Build
         shell: bash
         env:
           WORKDIR: ${{ inputs.working-directory }}
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          ( cd "$WORKDIR" && dotnet build --configuration Release --no-restore -p:Version="$BUILD_VERSION" -p:ContinuousIntegrationBuild=true )
+          args=(--configuration Release --no-restore -p:Version="$BUILD_VERSION" -p:ContinuousIntegrationBuild=true)
+          if [ -n "${TARGET:-}" ]; then args=("$TARGET" "${args[@]}"); fi
+          ( cd "$WORKDIR" && dotnet build "${args[@]}" )
 
       - name: Test
         shell: bash
         env:
           WORKDIR: ${{ inputs.working-directory }}
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          ( cd "$WORKDIR" && dotnet test --configuration Release --no-build )
+          args=(--configuration Release --no-build)
+          if [ -n "${TARGET:-}" ]; then args=("$TARGET" "${args[@]}"); fi
+          ( cd "$WORKDIR" && dotnet test "${args[@]}" )

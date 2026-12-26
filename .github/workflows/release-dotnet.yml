@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: true
+      target:
+        description: Optional solution/project path relative to working-directory for restore/format/build/test.
+        required: false
+        type: string
+        default: ''
 
 jobs:
   release-dotnet:
@@ -40,6 +45,18 @@ jobs:
           git checkout -q -B main refs/remotes/origin/main
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Check SDK (10+)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_version="$(dotnet --version)"
+          sdk_major="${sdk_version%%.*}"
+          if ! [[ "$sdk_major" =~ ^[0-9]+$ ]] || [ "$sdk_major" -lt 10 ]; then
+            echo "::error::.NET SDK ${sdk_version} is too old; .NET 10 or newer is required."
+            exit 1
+          fi
+          echo "SDK version: ${sdk_version}"
 
       - name: Plan release
         id: plan
@@ -125,16 +142,25 @@ jobs:
         shell: bash
         env:
           WORKDIR: ${{ inputs.working-directory }}
+          TARGET: ${{ inputs.target }}
           RELEASE_VERSION: ${{ steps.plan.outputs.version }}
           RUN_FORMAT: ${{ inputs.run-format }}
         run: |
           set -euo pipefail
-          ( cd "$WORKDIR" && dotnet restore )
+          args=()
+          if [ -n "${TARGET:-}" ]; then args=("$TARGET"); fi
+          ( cd "$WORKDIR" && dotnet restore "${args[@]}" )
           if [ "$RUN_FORMAT" = "true" ]; then
-            ( cd "$WORKDIR" && dotnet format --verify-no-changes --no-restore )
+            args=(--verify-no-changes --no-restore)
+            if [ -n "${TARGET:-}" ]; then args=("$TARGET" "${args[@]}"); fi
+            ( cd "$WORKDIR" && dotnet format "${args[@]}" )
           fi
-          ( cd "$WORKDIR" && dotnet build --configuration Release --no-restore -p:Version="${RELEASE_VERSION}" -p:ContinuousIntegrationBuild=true )
-          ( cd "$WORKDIR" && dotnet test --configuration Release --no-build )
+          args=(--configuration Release --no-restore -p:Version="${RELEASE_VERSION}" -p:ContinuousIntegrationBuild=true)
+          if [ -n "${TARGET:-}" ]; then args=("$TARGET" "${args[@]}"); fi
+          ( cd "$WORKDIR" && dotnet build "${args[@]}" )
+          args=(--configuration Release --no-build)
+          if [ -n "${TARGET:-}" ]; then args=("$TARGET" "${args[@]}"); fi
+          ( cd "$WORKDIR" && dotnet test "${args[@]}" )
 
       - name: Tag and publish release
         if: ${{ steps.plan.outputs.mode == 'tag_release' || steps.plan.outputs.mode == 'finalize' }}

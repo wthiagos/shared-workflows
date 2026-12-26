@@ -157,6 +157,11 @@ function runPlan(script, repo, initialVersion = '0.1.0') {
 const prTitleScript = extractRunStep('pr-title.yml', 'Check Conventional Commit title');
 const nodePlanScript = extractRunStep('release-node.yml', 'Plan release');
 const dotnetPlanScript = extractRunStep('release-dotnet.yml', 'Plan release');
+const nodeInstallScripts = [
+  extractRunStep('node-ci.yml', 'Install Node.js'),
+  extractRunStep('release-node.yml', 'Install Node.js'),
+  extractRunStep('self-test.yml', 'Install Node.js'),
+];
 const allowedTypes = 'feat,fix,refactor,perf,test,docs,build,ci,chore,revert,style';
 
 let failures = 0;
@@ -214,6 +219,16 @@ test('all bash run blocks pass bash -n', () => {
       rmSync(tmpDir, { recursive: true, force: true });
     } catch {
       // ignore
+    }
+  }
+});
+
+test('Node installer rejects versions below 26', () => {
+  for (const script of nodeInstallScripts) {
+    for (const version of ['24', '25', 'abc', '']) {
+      const result = runShell(script, { env: { NODE_MAJOR: version } });
+      assert.notEqual(result.status, 0, `expected Node ${version} to be rejected`);
+      assert.match(result.stderr + result.stdout, /node-major must be 26 or newer/);
     }
   }
 });
