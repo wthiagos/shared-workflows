@@ -1,0 +1,57 @@
+name: PR Title
+
+on:
+  workflow_call:
+    inputs:
+      allowed-types:
+        description: Comma-separated list of allowed Conventional Commit types.
+        required: false
+        type: string
+        default: feat,fix,refactor,perf,test,docs,build,ci,chore,revert,style
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check Conventional Commit title
+        shell: bash
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          ALLOWED_TYPES: ${{ inputs.allowed-types }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TITLE:-}" ]; then
+            echo "::error::No pull request title in the event payload. Call this workflow from a pull_request event."
+            exit 1
+          fi
+
+          title="${TITLE//$'\r'/}"
+          if [[ ! "$title" =~ ^([a-z]+)(\([a-z0-9._/-]+\))?!?:[[:space:]].+ ]]; then
+            printf 'PR title: %s\n' "$title"
+            echo "::error::PR title must follow Conventional Commits, e.g. 'feat(scope): add thing' or 'fix!: breaking change'."
+            exit 1
+          fi
+
+          type="${BASH_REMATCH[1]}"
+          IFS=',' read -r -a allowed <<< "${ALLOWED_TYPES// /}"
+          found=0
+          for allowed_type in "${allowed[@]}"; do
+            if [ "$allowed_type" = "$type" ]; then
+              found=1
+              break
+            fi
+          done
+
+          if [ "$found" -ne 1 ]; then
+            printf 'PR title: %s\n' "$title"
+            echo "::error::Type '${type}' is not allowed. Allowed types: ${ALLOWED_TYPES}."
+            exit 1
+          fi
+
+          printf 'PR title is valid: %s\n' "$title"

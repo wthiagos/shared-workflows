@@ -1,0 +1,11 @@
+name: PR Title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  title:
+    uses: wthiagos/shared-workflows/.github/workflows/pr-title.yml@v0.1.0

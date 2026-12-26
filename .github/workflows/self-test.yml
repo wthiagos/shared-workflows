@@ -1,0 +1,40 @@
+name: Self Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Test workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --local credential.helper '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f'
+          if [ -n "${PR_NUMBER:-}" ]; then
+            git fetch -q --tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr"
+            git checkout -q -B pr refs/remotes/origin/pr
+          else
+            git fetch -q --tags origin "+${GITHUB_REF}:refs/remotes/origin/checkout"
+            git checkout -q -B checkout refs/remotes/origin/checkout
+          fi
+
+      - name: Run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          git --version
+          node tests/run-tests.mjs

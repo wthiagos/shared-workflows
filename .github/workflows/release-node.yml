@@ -1,0 +1,191 @@
+name: Release Node
+
+on:
+  workflow_call:
+    inputs:
+      initial-version:
+        description: Version used for the first release when no vX.Y.Z tag exists yet.
+        required: false
+        type: string
+        default: '0.1.0'
+      working-directory:
+        description: Directory containing package.json and package-lock.json, relative to the repository root.
+        required: false
+        type: string
+        default: '.'
+
+jobs:
+  release-node:
+    name: Release Node package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --local credential.helper '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f'
+          git fetch -q --tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git checkout -q -B main refs/remotes/origin/main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Plan release
+        id: plan
+        shell: bash
+        env:
+          INITIAL_VERSION: ${{ inputs.initial-version }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$INITIAL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::initial-version must be MAJOR.MINOR.PATCH, got '${INITIAL_VERSION}'."
+            exit 1
+          fi
+
+          mode=skip
+          version=""
+
+          head_tag="$(git tag --points-at HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+          if [ -n "$head_tag" ]; then
+            mode=finalize
+            version="${head_tag#v}"
+          else
+            subject="$(git log -1 --format=%s)"
+            clean_subject="$(printf '%s' "$subject" | sed -E 's/ \(#[0-9]+\)$//')"
+            if [[ "$clean_subject" =~ ^chore\(release\):[[:space:]]*v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              mode=tag_release
+              version="${BASH_REMATCH[1]}"
+            else
+              last_tag="$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+              if [ -n "$last_tag" ]; then range="${last_tag}..HEAD"; else range="HEAD"; fi
+
+              bump=0
+              while IFS= read -r commit; do
+                [ -n "$commit" ] || continue
+                csub="$(git log -1 --format=%s "$commit")"
+                cbody="$(git log -1 --format=%b "$commit")"
+                csub_clean="$(printf '%s' "$csub" | sed -E 's/ \(#[0-9]+\)$//')"
+                ctype=""
+                breaking=0
+                if [[ "$csub_clean" =~ ^([a-zA-Z]+)(\([^\)]*\))?(!)?:[[:space:]].+ ]]; then
+                  ctype="${BASH_REMATCH[1],,}"
+                  if [ -n "${BASH_REMATCH[3]:-}" ]; then breaking=1; fi
+                fi
+                if printf '%s\n' "$cbody" | grep -Eq '^BREAKING[ -]CHANGE:[[:space:]]'; then
+                  breaking=1
+                fi
+                if [ "$breaking" -eq 1 ]; then
+                  bump=3
+                elif [ "$ctype" = "feat" ]; then
+                  if [ "$bump" -lt 2 ]; then bump=2; fi
+                elif [ "$ctype" = "fix" ] || [ "$ctype" = "perf" ] || [ "$ctype" = "revert" ]; then
+                  if [ "$bump" -lt 1 ]; then bump=1; fi
+                fi
+              done < <(git log --format=%H "$range")
+
+              if [ "$bump" -gt 0 ]; then
+                if [ -z "$last_tag" ]; then
+                  version="$INITIAL_VERSION"
+                else
+                  base="${last_tag#v}"
+                  IFS=. read -r major minor patch <<< "$base"
+                  if [ "$bump" -eq 3 ]; then
+                    major=$((major + 1)); minor=0; patch=0
+                  elif [ "$bump" -eq 2 ]; then
+                    minor=$((minor + 1)); patch=0
+                  else
+                    patch=$((patch + 1))
+                  fi
+                  version="${major}.${minor}.${patch}"
+                fi
+                mode=prepare_pr
+              fi
+            fi
+          fi
+
+          {
+            echo "mode=${mode}"
+            echo "version=${version}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release plan: mode=${mode} version=${version}"
+
+      - name: Prepare release PR
+        if: ${{ steps.plan.outputs.mode == 'prepare_pr' }}
+        shell: bash
+        env:
+          NEXT_VERSION: ${{ steps.plan.outputs.version }}
+          WORKDIR: ${{ inputs.working-directory }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git checkout -q -B release/next
+          ( cd "$WORKDIR" && npm version "$NEXT_VERSION" --no-git-tag-version )
+
+          dir="${WORKDIR%/}"
+          files=("${dir}/package.json")
+          if [ -f "${dir}/package-lock.json" ]; then
+            files+=("${dir}/package-lock.json")
+          fi
+          git add -- "${files[@]}"
+
+          if git diff --cached --quiet; then
+            echo "::error::Release v${NEXT_VERSION} is due, but package.json/package-lock.json already contain that version and tag v${NEXT_VERSION} does not exist. Resolve manually."
+            exit 1
+          fi
+
+          git commit -q -m "chore(release): v${NEXT_VERSION}"
+          git push -q --force origin "HEAD:refs/heads/release/next"
+
+          pr_title="chore(release): v${NEXT_VERSION}"
+          pr_body="Automated release PR from shared-workflows. Squash-merging creates tag v${NEXT_VERSION} after build and test pass."
+          pr_number="$(gh pr list --repo "$GITHUB_REPOSITORY" --head release/next --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$pr_number" ]; then
+            gh pr edit "$pr_number" --repo "$GITHUB_REPOSITORY" --title "$pr_title" --body "$pr_body"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head release/next --title "$pr_title" --body "$pr_body"
+          fi
+
+      - name: Verify release commit
+        if: ${{ steps.plan.outputs.mode == 'tag_release' }}
+        shell: bash
+        env:
+          WORKDIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          ( cd "$WORKDIR" && npm ci --no-audit --no-fund --progress=false )
+          ( cd "$WORKDIR" && npm run lint --if-present )
+          ( cd "$WORKDIR" && npm run build )
+          ( cd "$WORKDIR" && npm test )
+
+      - name: Tag and publish release
+        if: ${{ steps.plan.outputs.mode == 'tag_release' || steps.plan.outputs.mode == 'finalize' }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1; then
+            tagged_commit="$(git rev-list -n1 "${tag}")"
+            if [ "$tagged_commit" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::Tag ${tag} already exists at ${tagged_commit}, not at HEAD."
+              exit 1
+            fi
+          else
+            git tag -a "${tag}" -m "${tag}"
+            git push -q origin "refs/tags/${tag}"
+          fi
+
+          if ! gh release view "${tag}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "${tag}" --repo "$GITHUB_REPOSITORY" --verify-tag --title "${tag}" --generate-notes
+          fi

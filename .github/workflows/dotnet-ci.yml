@@ -1,0 +1,98 @@
+name: .NET CI
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory containing the solution or project, relative to the repository root.
+        required: false
+        type: string
+        default: '.'
+      run-format:
+        description: Run dotnet format --verify-no-changes before build.
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  dotnet-ci:
+    name: .NET build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --local credential.helper '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f'
+          if [ -n "${PR_NUMBER:-}" ]; then
+            git fetch -q --tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr"
+            git checkout -q -B pr refs/remotes/origin/pr
+          else
+            git fetch -q --tags origin "+${GITHUB_REF}:refs/remotes/origin/checkout"
+            git checkout -q -B checkout refs/remotes/origin/checkout
+          fi
+
+      - name: Compute build version from tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          last_tag="$(git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+          if [ -z "$last_tag" ]; then
+            version="0.0.1-alpha.0.$(git rev-list --count HEAD)"
+          elif [ "$(git rev-parse -q --verify "refs/tags/${last_tag}^{commit}")" = "$(git rev-parse HEAD)" ]; then
+            version="${last_tag#v}"
+          else
+            base="${last_tag#v}"
+            IFS=. read -r major minor patch <<< "$base"
+            height="$(git rev-list --count "${last_tag}..HEAD")"
+            version="${major}.${minor}.$((patch + 1))-alpha.0.${height}"
+          fi
+          echo "BUILD_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "Build version: ${version}"
+
+      - name: Show SDK version
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --version
+
+      - name: Restore
+        shell: bash
+        env:
+          WORKDIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          ( cd "$WORKDIR" && dotnet restore )
+
+      - name: Format check
+        if: ${{ inputs.run-format }}
+        shell: bash
+        env:
+          WORKDIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          ( cd "$WORKDIR" && dotnet format --verify-no-changes --no-restore )
+
+      - name: Build
+        shell: bash
+        env:
+          WORKDIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          ( cd "$WORKDIR" && dotnet build --configuration Release --no-restore -p:Version="$BUILD_VERSION" -p:ContinuousIntegrationBuild=true )
+
+      - name: Test
+        shell: bash
+        env:
+          WORKDIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          ( cd "$WORKDIR" && dotnet test --configuration Release --no-build )

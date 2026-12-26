@@ -1,0 +1,18 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    uses: wthiagos/shared-workflows/.github/workflows/release-dotnet.yml@v0.1.0
+    with:
+      initial-version: "0.1.0"
