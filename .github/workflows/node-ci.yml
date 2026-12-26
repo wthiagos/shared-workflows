@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: '.'
+      node-major:
+        description: Node.js major version to install from the latest LTS line; minimum 26.
+        required: false
+        type: string
+        default: '26'
 
 jobs:
   node-ci:
@@ -35,11 +40,49 @@ jobs:
             git checkout -q -B checkout refs/remotes/origin/checkout
           fi
 
+      - name: Install Node.js
+        shell: bash
+        env:
+          NODE_MAJOR: ${{ inputs.node-major }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || [ "$NODE_MAJOR" -lt 26 ]; then
+            echo "::error::node-major must be 26 or newer (latest LTS 26 rule); got '${NODE_MAJOR}'."
+            exit 1
+          fi
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) node_arch=x64 ;;
+            aarch64|arm64) node_arch=arm64 ;;
+            *) echo "::error::Unsupported runner architecture: ${arch}"; exit 1 ;;
+          esac
+          base="https://nodejs.org/dist/latest-v${NODE_MAJOR}.x"
+          shasums="$(curl -fsSL --retry 3 "$base/SHASUMS256.txt")"
+          tarball="$(printf '%s\n' "$shasums" | grep -Eo "node-v[0-9]+\.[0-9]+\.[0-9]+-linux-${node_arch}\.tar\.gz" | head -n1 || true)"
+          if [ -z "$tarball" ]; then
+            echo "::error::Could not find a Node ${NODE_MAJOR}.x linux-${node_arch} tarball at ${base}."
+            exit 1
+          fi
+          printf '%s\n' "$shasums" | awk -v file="$tarball" '$2 == file { print }' > "$RUNNER_TEMP/node-sha256.txt"
+          curl -fsSL --retry 3 "$base/$tarball" -o "$RUNNER_TEMP/$tarball"
+          ( cd "$RUNNER_TEMP" && sha256sum -c node-sha256.txt )
+          node_dir="$RUNNER_TEMP/node-${NODE_MAJOR}"
+          mkdir -p "$node_dir"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$node_dir" --strip-components=1
+          echo "$node_dir/bin" >> "$GITHUB_PATH"
+
       - name: Show tool versions
         shell: bash
         run: |
           set -euo pipefail
-          node --version
+          node_version="$(node --version)"
+          node_major_actual="${node_version#v}"
+          node_major_actual="${node_major_actual%%.*}"
+          if [ "$node_major_actual" -lt 26 ]; then
+            echo "::error::Node.js ${node_version} is too old; latest LTS 26 or newer is required."
+            exit 1
+          fi
+          echo "Node ${node_version}"
           npm --version
 
       - name: Install dependencies

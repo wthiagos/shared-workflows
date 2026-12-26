@@ -8,4 +8,4 @@ permissions: {}
 
 jobs:
   title:
-    uses: wthiagos/shared-workflows/.github/workflows/pr-title.yml@v0.1.0
+    uses: wthiagos/shared-workflows/.github/workflows/pr-title.yml@v0.2.0
