@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdtempSync,
   readdirSync,
@@ -14,6 +15,19 @@ import assert from 'node:assert/strict';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workflowsDir = join(root, '.github', 'workflows');
+const templatesDir = join(root, 'templates');
+const agentTemplates = {
+  common: [
+    '## Commands',
+    '## Git and pull requests',
+    '## Security',
+    '## Repository facts',
+    '## Architecture and constraints',
+  ],
+  node: ['## Node.js', '### Command examples'],
+  dotnet: ['## .NET', '### Command examples'],
+};
+const languageTemplates = ['node', 'dotnet'];
 const bash =
   process.env.BASH_BIN ||
   (process.platform === 'win32' && existsSync('C:\\Program Files\\Git\\bin\\bash.exe')
@@ -417,6 +431,72 @@ test('dotnet plan tags directly instead of preparing a PR', () => {
     assert.equal(plan.status, 0, plan.stderr);
     assert.equal(plan.mode, 'skip');
   });
+});
+
+test('AGENTS templates have required sections and fill placeholders', () => {
+  for (const [name, headings] of Object.entries(agentTemplates)) {
+    const text = readFileSync(join(templatesDir, name, 'AGENTS.md'), 'utf8');
+    assert.match(text, /\{\{[A-Z0-9_]+\}\}/, `${name} AGENTS.md has no fill placeholder`);
+    assert.match(
+      text,
+      /before the first commit/i,
+      `${name} AGENTS.md must require filling before the first commit`,
+    );
+    for (const heading of headings) {
+      assert.ok(text.includes(heading), `${name} AGENTS.md is missing "${heading}"`);
+    }
+  }
+
+  const common = readFileSync(join(templatesDir, 'common', 'AGENTS.md'), 'utf8');
+  assert.doesNotMatch(common, /## (Node\.js|\.NET)\b/, 'common AGENTS.md must stay language-agnostic');
+  for (const language of languageTemplates) {
+    const text = readFileSync(join(templatesDir, language, 'AGENTS.md'), 'utf8');
+    assert.match(
+      text,
+      /append this file to the AGENTS\.md copied from templates\/common/i,
+      `${language} AGENTS.md must document that it is a supplement`,
+    );
+  }
+});
+
+test('copying templates yields a merged AGENTS.md and expected files', () => {
+  for (const language of languageTemplates) {
+    const dest = mkdtempSync(join(tmpdir(), `shared-workflows-template-${language}-`));
+    try {
+      cpSync(join(templatesDir, 'common'), dest, { recursive: true });
+      cpSync(join(templatesDir, language), dest, { recursive: true });
+      const merged =
+        `${readFileSync(join(templatesDir, 'common', 'AGENTS.md'), 'utf8')}\n` +
+        readFileSync(join(templatesDir, language, 'AGENTS.md'), 'utf8');
+      writeFileSync(join(dest, 'AGENTS.md'), merged);
+
+      for (const relative of [
+        '.editorconfig',
+        '.gitattributes',
+        '.github/pull_request_template.md',
+        '.github/release.yml',
+        '.github/workflows/pr-title.yml',
+        '.github/workflows/ci.yml',
+        '.github/workflows/release.yml',
+        '.gitignore',
+        'AGENTS.md',
+      ]) {
+        assert.ok(existsSync(join(dest, relative)), `${language} copy is missing ${relative}`);
+      }
+
+      const agents = readFileSync(join(dest, 'AGENTS.md'), 'utf8');
+      for (const heading of [...agentTemplates.common, ...agentTemplates[language]]) {
+        assert.ok(agents.includes(heading), `${language} merged AGENTS.md is missing "${heading}"`);
+      }
+      assert.match(agents, /\{\{[A-Z0-9_]+\}\}/, `${language} merged AGENTS.md has no placeholders`);
+    } finally {
+      try {
+        rmSync(dest, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
 });
 
 if (failures > 0) {
