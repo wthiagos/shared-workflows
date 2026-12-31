@@ -64,20 +64,26 @@ Build version on pull requests is derived from tags without a version file: an e
 
 Copy `templates/common` and then either `templates/node` or `templates/dotnet` into the new repository root. The templates reference `wthiagos/shared-workflows/...@v0.2.0`.
 
-PowerShell:
+Both the common and language templates include an `AGENTS.md`. After copying, combine `templates/common/AGENTS.md` with the chosen language `AGENTS.md` into the new repository root `AGENTS.md`, then replace every `{{PLACEHOLDER}}` before the first commit and delete the template notes.
+
+PowerShell (use `templates\dotnet` instead of `templates\node` for .NET):
 
 ```powershell
 $dest = "C:\path\to\new-repo"
 Get-ChildItem -Force "templates\common" | Copy-Item -Destination $dest -Recurse -Force
 Get-ChildItem -Force "templates\node" | Copy-Item -Destination $dest -Recurse -Force
+Get-Content "templates\common\AGENTS.md", "templates\node\AGENTS.md" | Set-Content "$dest\AGENTS.md"
 ```
 
-Bash:
+Bash (use `templates/dotnet` instead of `templates/node` for .NET):
 
 ```bash
 cp -R templates/common/. /path/to/new-repo/
 cp -R templates/node/. /path/to/new-repo/
+{ cat templates/common/AGENTS.md; echo; cat templates/node/AGENTS.md; } > /path/to/new-repo/AGENTS.md
 ```
+
+To add another language template, create `templates/<language>/AGENTS.md` as a supplement to the common file, using the same pattern as `node` and `dotnet`. Keep language-specific commands and facts out of `templates/common/AGENTS.md`; Python can follow this pattern when Python workflows are added.
 
 ### New repo checklist
 
@@ -85,6 +91,7 @@ cp -R templates/node/. /path/to/new-repo/
 - Merge settings: allow **squash merge** only; default squash commit title should be the PR title. If you rely on `BREAKING CHANGE:` footers, include the PR description in the squash commit body (setting **Default to pull request title and description**); otherwise use `!` in the PR title.
 - Settings → Actions → General → Workflow permissions: enable **Allow GitHub Actions to create and approve pull requests** so the Node release workflow can open its release PR with `GITHUB_TOKEN`.
 - Enable Dependabot alerts and security updates.
+- Fill in the new root `AGENTS.md`: replace every `{{PLACEHOLDER}}` in the common and language sections before the first commit, remove the template notes, and use `not applicable` where needed.
 - Make sure the repo has at least one test project/test script so `npm test` / `dotnet test` is meaningful. Node repos run on Node 26.x LTS; .NET repos need SDK 10+ (use `global.json` to pin the exact SDK available on `ubuntu-latest`).
 - `.vscode/` is ignored by the node/dotnet `.gitignore` templates; keep personal launch/tasks files out of git unless you want to share them.
 - On GitHub Free private repos, PR checks are advisory; enforcing required status checks needs a paid plan (Pro for a personal account or Team for an org).
